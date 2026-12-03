@@ -53,6 +53,12 @@ void main() {
   testWidgets('Forget device asks first, then returns to Pair', (tester) async {
     await pumpApp(tester, paired: true);
     await goTab(tester, 'Device');
+    // Below the fold now that Display has two rows.
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('device-forget')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
     await tester.tap(find.byKey(const Key('device-forget')));
     await tester.pumpAndSettle();
     expect(find.text('Forget this bunny?'), findsOneWidget);

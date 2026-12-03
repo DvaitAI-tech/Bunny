@@ -131,6 +131,25 @@ void main() {
         local.timeZoneOffset.inMinutes);
   });
 
+  test('SET_COLOR / GET_COLOR: mode, then two RGB565 colours, little-endian', () {
+    expect(BunnyOp.setColor, 0x26);
+    expect(BunnyOp.getColor, 0x27);
+    expect(Bunny.encodeSetColor(custom: false), [0, 0xFF, 0xFF, 0xFF, 0xFF]);
+    expect(Bunny.encodeSetColor(custom: true, top: 0x07FF, bottom: 0xF81F), [1, 0xFF, 0x07, 0x1F, 0xF8]);
+    expect(() => Bunny.encodeSetColor(custom: true, top: 0x10000), throwsArgumentError);
+    final c = Bunny.decodeGetColorReply(Uint8List.fromList([2, 1, 0xFF, 0x07, 0x1F, 0xF8]));
+    expect(c.hasColor, isTrue);
+    expect(c.custom, isTrue);
+    expect(c.top, 0x07FF);
+    expect(c.bottom, 0xF81F);
+    expect(Bunny.decodeGetColorReply(Uint8List.fromList([1, 0, 0xFF, 0xFF, 0xFF, 0xFF])).hasColor, isFalse);
+    expect(() => Bunny.decodeGetColorReply(Uint8List(5)), throwsFormatException);
+    expect(DisplayColor.rgb565(255, 255, 255), 0xFFFF);
+    expect(DisplayColor.rgb565(255, 0, 0), 0xF800);
+    expect(DisplayColor.rgb888(0xF800), 0xFF0000);
+    expect(DisplayColor.rgb888(0xFFFF), 0xFFFFFF);
+  });
+
   test('SET_CLOCK payload: one byte, 0 = the face, 1..20 = a clock', () {
     expect(BunnyOp.setClock, 0x25);
     expect(Bunny.encodeSetClock(0), [0]);

@@ -37,6 +37,10 @@ class FakeDeviceLink implements DeviceLink {
   bool dnd = false;
   bool notifEnabled = true;
   String? _deviceId;
+  int panel = 2; // GET_COLOR: 1 = SSD1306 (one colour), 2 = ST7789 (colour)
+  bool colorOps = true; // false: firmware that predates SET_COLOR / GET_COLOR
+  bool colorCustom = false;
+  int colorTop = 0xFFFF, colorBottom = 0xFFFF;
 
   // Phone side.
   NotifConfig _config = const NotifConfig();
@@ -165,6 +169,17 @@ class FakeDeviceLink implements DeviceLink {
         break;
       case 0x23: // SET_DND
         dnd = payload.isNotEmpty && payload[0] != 0;
+      case 0x26: // SET_COLOR
+        if (!colorOps || payload.length != 5 || payload[0] > 1) throw _devErr(2);
+        colorCustom = payload[0] != 0;
+        colorTop = payload[1] | payload[2] << 8;
+        colorBottom = payload[3] | payload[4] << 8;
+      case 0x27: // GET_COLOR
+        if (!colorOps || payload.isNotEmpty) throw _devErr(2);
+        out
+          ..addByte(panel)
+          ..addByte(colorCustom ? 1 : 0)
+          ..add([colorTop & 0xFF, colorTop >> 8, colorBottom & 0xFF, colorBottom >> 8]);
       case 0x7F: // UNPAIR
         break;
       default:

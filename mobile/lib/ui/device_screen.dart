@@ -9,6 +9,7 @@ import '../app/app_state.dart';
 import '../app/labels.dart';
 import '../app/theme.dart';
 import 'clock_screen.dart';
+import 'color_screen.dart';
 import 'home_screen.dart' show linkColor;
 import 'widgets/common.dart';
 
@@ -88,6 +89,20 @@ class DeviceScreen extends StatelessWidget {
               ),
               trailing: const Icon(Icons.chevron_right, color: NixxaColors.text3),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ClockScreen())),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: ListTile(
+              key: const Key('device-color'),
+              leading: const Icon(Icons.palette_outlined),
+              title: const Text('Colour'),
+              subtitle: Text(
+                colorSummary(app),
+                style: const TextStyle(fontSize: 12, color: NixxaColors.text3),
+              ),
+              trailing: const Icon(Icons.chevron_right, color: NixxaColors.text3),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ColorScreen())),
             ),
           ),
           const SectionLabel('Stay connected'),

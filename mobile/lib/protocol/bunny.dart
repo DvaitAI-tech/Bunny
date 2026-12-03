@@ -23,6 +23,27 @@ class SlotInfo {
   const SlotInfo(this.slot, this.name);
 }
 
+/// The bunny's screen colour (GET_COLOR / SET_COLOR). Colours are RGB565.
+class DisplayColor {
+  static const int panelSt7789 = 2;
+
+  final int panel; // 0 none, 1 SSD1306 (one colour), 2 ST7789 (colour)
+  final bool custom; // false = automatic (the mood's own colours)
+  final int top, bottom; // first row .. last row, blended in between
+  const DisplayColor({this.panel = panelSt7789, this.custom = false, this.top = 0xFFFF, this.bottom = 0xFFFF});
+
+  bool get hasColor => panel == panelSt7789;
+
+  /// RGB565 from 8-bit channels, as the firmware packs it.
+  static int rgb565(int r, int g, int b) => ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+
+  /// 0xRRGGBB of an RGB565 value (high bits replicated into the low ones).
+  static int rgb888(int c) {
+    final r = (c >> 11) & 0x1F, g = (c >> 5) & 0x3F, b = c & 0x1F;
+    return ((r << 3 | r >> 2) << 16) | ((g << 2 | g >> 4) << 8) | (b << 3 | b >> 2);
+  }
+}
+
 /// GATT op codes.
 abstract final class BunnyOp {
   static const int auth = 0x01;
@@ -38,6 +59,8 @@ abstract final class BunnyOp {
   static const int dismiss = 0x22;
   static const int setDnd = 0x23;
   static const int setClock = 0x25;
+  static const int setColor = 0x26;
+  static const int getColor = 0x27;
   static const int unpair = 0x7F;
 }
 
@@ -90,7 +113,27 @@ class Bunny {
     await link.request(BunnyOp.setTime, encodeSetTime(time));
   }
 
+  /// GET_COLOR. Firmware without colours answers BAD_MSG (a LinkException).
+  Future<DisplayColor> getColor() async =>
+      decodeGetColorReply(await link.request(BunnyOp.getColor, Uint8List(0)));
+
+  /// SET_COLOR: the bunny keeps it. [custom] false = the mood's own colours.
+  Future<void> setColor({required bool custom, int top = 0xFFFF, int bottom = 0xFFFF}) async {
+    await link.request(BunnyOp.setColor, encodeSetColor(custom: custom, top: top, bottom: bottom));
+  }
+
   // ---- pure payload builders/parsers (also used by tests) ----
+
+  static Uint8List encodeSetColor({required bool custom, int top = 0xFFFF, int bottom = 0xFFFF}) {
+    if (top < 0 || top > 0xFFFF) throw ArgumentError.value(top, 'top', 'must be RGB565');
+    if (bottom < 0 || bottom > 0xFFFF) throw ArgumentError.value(bottom, 'bottom', 'must be RGB565');
+    return Uint8List.fromList([custom ? 1 : 0, top & 0xFF, top >> 8, bottom & 0xFF, bottom >> 8]);
+  }
+
+  static DisplayColor decodeGetColorReply(Uint8List r) {
+    _need(r, 6, 'GET_COLOR');
+    return DisplayColor(panel: r[0], custom: r[1] != 0, top: r[2] | (r[3] << 8), bottom: r[4] | (r[5] << 8));
+  }
 
   static Uint8List encodePutSlot(int slot, FaceDef face, Drawing? drawing) {
     final art = drawing?.sanitized() == null ? Uint8List(0) : encodeDrawing(drawing!);

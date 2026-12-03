@@ -47,6 +47,10 @@ class AppState extends ChangeNotifier {
   /// The clock the phone shows on the bunny: 0 = the face, 1..20 = a clock.
   int clockStyle = 0;
 
+  /// The bunny's screen colour, read from it on connect. Null: not known yet,
+  /// or its firmware has no colour support.
+  DisplayColor? color;
+
   StreamSubscription<LinkStatus>? _sub;
   bool _disposed = false;
 
@@ -75,6 +79,7 @@ class AppState extends ChangeNotifier {
       device = null;
       slots = const [];
       activeFace = null;
+      color = null;
     }
     _notify();
     if (s.state == LinkState.connected && !wasConnected) unawaited(refresh());
@@ -116,6 +121,7 @@ class AppState extends ChangeNotifier {
       device = await bunny.getState();
       slots = await bunny.listSlots();
       await _loadActive();
+      await _loadColor();
     } on Object catch (e) {
       refreshError = e is LinkException ? e.code : e.toString();
     } finally {
@@ -135,6 +141,33 @@ class AppState extends ChangeNotifier {
       activeFace = SavedFace(face, drawing);
     } on Object {
       activeFace = null;
+    }
+  }
+
+  Future<void> _loadColor() async {
+    try {
+      color = await bunny.getColor();
+    } on Object {
+      color = null; // older firmware: no colour ops
+    }
+  }
+
+  /// SET_COLOR: the bunny stores it. [custom] false = the mood's own colours.
+  Future<void> setColor({required bool custom, int top = 0xFFFF, int bottom = 0xFFFF}) async {
+    final previous = color;
+    color = DisplayColor(
+      panel: previous?.panel ?? DisplayColor.panelSt7789,
+      custom: custom,
+      top: top,
+      bottom: bottom,
+    );
+    _notify();
+    try {
+      await bunny.setColor(custom: custom, top: top, bottom: bottom);
+    } on Object {
+      color = previous;
+      _notify();
+      rethrow;
     }
   }
 

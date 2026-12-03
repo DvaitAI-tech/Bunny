@@ -88,7 +88,7 @@ class HomeScreen extends StatelessWidget {
             const SectionLabel('On the bunny now'),
             OledBezel(
               child: active != null
-                  ? OledPreview(face: active.face, drawing: active.drawing)
+                  ? OledPreview(face: active.face, drawing: active.drawing, tint: oledTintOf(app.color))
                   : AspectRatio(
                       aspectRatio: 2,
                       child: Container(

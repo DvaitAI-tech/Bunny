@@ -14,6 +14,17 @@ import '../../app/preview.dart';
 import '../../app/theme.dart';
 import '../../model/drawing.dart';
 import '../../model/face.dart';
+import '../../protocol/bunny.dart';
+
+/// Colours of lit pixels, first row to last row (the bunny's colour screen).
+typedef OledTint = (Color, Color);
+
+/// The tint the bunny shows for [c]: null unless it has a colour screen and a
+/// custom colour is set (automatic colours are picked by the bunny per mood).
+OledTint? oledTintOf(DisplayColor? c) {
+  if (c == null || !c.hasColor || !c.custom) return null;
+  return (Color(0xFF000000 | DisplayColor.rgb888(c.top)), Color(0xFF000000 | DisplayColor.rgb888(c.bottom)));
+}
 
 /// Paints a framebuffer. [onion] (optional) is drawn dimmed underneath.
 class OledPainter extends CustomPainter {
@@ -22,8 +33,9 @@ class OledPainter extends CustomPainter {
   final double brightness;
   final bool grid;
   final int version;
+  final OledTint? tint;
 
-  OledPainter(this.fb, {this.onion, this.brightness = 1, this.grid = false, this.version = 0});
+  OledPainter(this.fb, {this.onion, this.brightness = 1, this.grid = false, this.version = 0, this.tint});
 
   static Float32List _points(Uint8List fb, double px) {
     var n = 0;
@@ -57,6 +69,12 @@ class OledPainter extends CustomPainter {
     }
     if (fb.length >= frameBytes) {
       paint.color = NixxaColors.lit.withValues(alpha: brightness);
+      final t = tint;
+      if (t != null) {
+        paint
+          ..color = Color.fromRGBO(255, 255, 255, brightness)
+          ..shader = ui.Gradient.linear(Offset.zero, Offset(0, size.height), [t.$1, t.$2]);
+      }
       canvas.drawRawPoints(ui.PointMode.points, _points(fb, px), paint);
     }
     if (grid && px >= 6) {
@@ -79,19 +97,21 @@ class OledPainter extends CustomPainter {
       !identical(old.fb, fb) ||
       !identical(old.onion, onion) ||
       old.brightness != brightness ||
-      old.grid != grid;
+      old.grid != grid ||
+      old.tint != tint;
 }
 
 /// A static frame at a 2:1 aspect ratio, filling the available width.
 class OledFrame extends StatelessWidget {
   final Uint8List fb;
   final double brightness;
-  const OledFrame(this.fb, {super.key, this.brightness = 1});
+  final OledTint? tint;
+  const OledFrame(this.fb, {super.key, this.brightness = 1, this.tint});
 
   @override
   Widget build(BuildContext context) => AspectRatio(
     aspectRatio: 2,
-    child: CustomPaint(painter: OledPainter(fb, brightness: brightness)),
+    child: CustomPaint(painter: OledPainter(fb, brightness: brightness, tint: tint)),
   );
 }
 
@@ -135,7 +155,8 @@ class OledPreview extends StatefulWidget {
 
   final FaceDef face;
   final Drawing? drawing;
-  const OledPreview({super.key, required this.face, this.drawing});
+  final OledTint? tint;
+  const OledPreview({super.key, required this.face, this.drawing, this.tint});
 
   @override
   State<OledPreview> createState() => _OledPreviewState();
@@ -203,7 +224,7 @@ class _OledPreviewState extends State<OledPreview> with SingleTickerProviderStat
     return AspectRatio(
       aspectRatio: 2,
       child: CustomPaint(
-        painter: OledPainter(_fb, brightness: _brightness(widget.face), version: _version),
+        painter: OledPainter(_fb, brightness: _brightness(widget.face), version: _version, tint: widget.tint),
       ),
     );
   }
