@@ -37,6 +37,9 @@
 #define NX_CHIP 0
 #define NX_SDA 21
 #define NX_SCL 22
+// ST7789 TFT, used when no SSD1306 answers on I2C: SCK, MOSI, CS, DC, RST.
+static const NxTftPins NX_TFT_PINS = { 18, 23, 5, 2, 4 };
+#define NX_TFT (&NX_TFT_PINS)
 #elif CONFIG_IDF_TARGET_ESP32C3
 #define NX_BOARD "esp32c3"
 #define NX_CHIP 1
@@ -49,6 +52,9 @@
 #define NX_SCL 9
 #else
 #error "nixxa supports the ESP32, ESP32-C3 and ESP32-S3"
+#endif
+#ifndef NX_TFT
+#define NX_TFT nullptr // SSD1306 only on this chip
 #endif
 
 // Second serial port: the USB CDC on C3/S3 is `Serial` with CDCOnBoot, UART0
@@ -116,6 +122,10 @@ static struct {
   int16_t tzMin;
   // idle screen: 0 = the face, 1..NX_CLOCK_STYLES = that clock (SET_CLOCK)
   uint8_t clock;
+  // ST7789 colour of the idle screen (SET_COLOR): 0 = the mood's own colours,
+  // 1 = colorTop..colorBottom (RGB565)
+  uint8_t colorMode;
+  uint16_t colorTop, colorBottom;
 } S;
 
 static SemaphoreHandle_t lock;
@@ -739,6 +749,30 @@ static void handleMessage(uint8_t op, uint8_t seq, const uint8_t *p, size_t len)
       reply(op, seq, NX_OK);
       return;
     }
+    case NX_OP_SET_COLOR: {
+      if (len != 5 || p[0] > 1) { reply(op, seq, NX_BAD_MSG); return; }
+      uint16_t top = nx_get16(p + 1), bottom = nx_get16(p + 3);
+      LOCK();
+      S.colorMode = p[0];
+      S.colorTop = top;
+      S.colorBottom = bottom;
+      UNLOCK();
+      if (!nxColorSave(p[0], top, bottom)) out("nixxa: could not save /color.bin\r\n");
+      reply(op, seq, NX_OK);
+      return;
+    }
+    case NX_OP_GET_COLOR: {
+      if (len != 0) { reply(op, seq, NX_BAD_MSG); return; }
+      uint8_t r[6];
+      r[0] = nxDisplayKind();
+      LOCK();
+      r[1] = S.colorMode;
+      nx_put16(r + 2, S.colorTop);
+      nx_put16(r + 4, S.colorBottom);
+      UNLOCK();
+      reply(op, seq, NX_OK, r, sizeof(r));
+      return;
+    }
     case NX_OP_LIST_SEEN_APPS: {
       if (len != 0) { reply(op, seq, NX_BAD_MSG); return; }
       static_assert(NX_SEEN_APPS_MAX <= sizeof(ioArt), "ioArt holds the LIST_SEEN_APPS reply");
@@ -960,6 +994,43 @@ static void panel(bool faceScreen)
   cfgRotate = rot;
 }
 
+// ST7789 colours (ignored by the SSD1306): lit pixels blend from the first
+// colour at the top row to the second at the bottom row. The face takes the
+// colour of the mood it is showing.
+static const uint16_t MOOD_TINT[][2] = {
+  { NX_RGB(0, 220, 255), NX_RGB(60, 110, 255) },    // neutral
+  { NX_RGB(255, 230, 0), NX_RGB(255, 140, 0) },     // happy
+  { NX_RGB(255, 40, 20), NX_RGB(255, 120, 0) },     // angry
+  { NX_RGB(70, 130, 255), NX_RGB(60, 60, 200) },    // sad
+  { NX_RGB(170, 150, 255), NX_RGB(90, 80, 200) },   // sleepy
+  { NX_RGB(255, 255, 255), NX_RGB(255, 230, 0) },   // surprised
+  { NX_RGB(255, 90, 170), NX_RGB(255, 30, 60) },    // love
+  { NX_RGB(190, 255, 0), NX_RGB(60, 200, 60) },     // suspicious
+  { NX_RGB(255, 0, 255), NX_RGB(255, 230, 0) },     // excited
+  { NX_RGB(170, 170, 170), NX_RGB(100, 110, 130) }, // bored
+  { NX_RGB(180, 255, 255), NX_RGB(150, 80, 255) },  // scared
+  { NX_RGB(0, 255, 100), NX_RGB(255, 0, 255) },     // dizzy
+  { NX_RGB(255, 230, 0), NX_RGB(255, 90, 170) },    // wink
+  { NX_RGB(255, 230, 0), NX_RGB(60, 220, 60) },     // laugh
+  { NX_RGB(150, 210, 255), NX_RGB(30, 90, 255) },   // crying
+  { NX_RGB(190, 255, 0), NX_RGB(0, 180, 170) },     // skeptical
+  { NX_RGB(255, 150, 0), NX_RGB(255, 0, 200) },     // smug
+  { NX_RGB(255, 20, 20), NX_RGB(160, 0, 255) },     // evil
+  { NX_RGB(255, 190, 0), NX_RGB(70, 130, 255) },    // worried
+  { NX_RGB(255, 120, 180), NX_RGB(255, 190, 150) }, // shy
+  { NX_RGB(0, 200, 180), NX_RGB(0, 220, 255) },     // squint
+  { NX_RGB(160, 160, 160), NX_RGB(80, 80, 80) },    // dead
+  { NX_RGB(110, 100, 255), NX_RGB(40, 40, 160) },   // asleep
+  { NX_RGB(255, 210, 0), NX_RGB(255, 255, 255) },   // starry
+  { NX_RGB(255, 0, 255), NX_RGB(0, 255, 255) },     // hypno
+  { NX_RGB(0, 255, 60), NX_RGB(0, 255, 255) },      // glitch
+  { NX_RGB(0, 255, 60), NX_RGB(0, 140, 40) },       // scan
+  { NX_RGB(190, 170, 255), NX_RGB(150, 150, 150) }, // eyeroll
+  { NX_RGB(255, 150, 0), NX_RGB(160, 60, 255) },    // confused
+  { NX_RGB(255, 170, 0), NX_RGB(255, 40, 20) },     // determined
+};
+static_assert(sizeof(MOOD_TINT) / sizeof(MOOD_TINT[0]) == DB_MOOD_COUNT, "one colour pair per mood");
+
 static void drawQrScreen()
 {
   nxFbClear(fb);
@@ -1045,7 +1116,12 @@ static void renderFrame(uint32_t now)
   uint8_t clockStyle = 0;
   bool haveTime = false;
   nx_clock_time_t tm = { 0, 0, 0 };
+  uint8_t colorMode;
+  uint16_t colorTop, colorBottom;
   LOCK();
+  colorMode = S.colorMode;
+  colorTop = S.colorTop;
+  colorBottom = S.colorBottom;
   if (S.faceDirty) {
     S.faceDirty = false;
     artCurIdx ^= 1;
@@ -1106,6 +1182,23 @@ static void renderFrame(uint32_t now)
     case SCR_QR: drawQrScreen(); break;
     default: break;
   }
+  switch (scr) {
+    case SCR_FACE:
+    case SCR_CLOCK:
+      if (colorMode) { // the colours picked on the phone
+        nxDisplayTint(colorTop, colorBottom);
+      } else if (scr == SCR_CLOCK) {
+        nxDisplayTint(NX_RGB(0, 255, 255), NX_RGB(255, 0, 255));
+      } else {
+        uint8_t m = engine.face.mood < DB_MOOD_COUNT ? engine.face.mood : 0;
+        nxDisplayTint(MOOD_TINT[m][0], MOOD_TINT[m][1]);
+      }
+      break;
+    case SCR_LOGO:
+    case SCR_CARD: nxDisplayTint(NX_RGB(255, 210, 0), NX_RGB(255, 255, 255)); break;
+    case SCR_CALL: nxDisplayTint(NX_RGB(0, 255, 60), NX_RGB(190, 255, 0)); break;
+    default: nxDisplayTint(0xFFFF, 0xFFFF); break; // QR: plain white, for the camera
+  }
   lastScreen = scr;
   nxDisplayPush(fb);
 }
@@ -1149,8 +1242,9 @@ static void printState()
   UNLOCK();
   outf("nixxa: paired=%d active=%02u used=0x%04x ble=%s authed=%d bonds=%d dnd=%d cards=%u call=%d\r\n", paired,
        active, nxSlotsUsedMask(), conn ? "connected" : "advertising", auth, nxBleBondCount(), dnd, q, call_);
-  outf("nixxa: id=%s name=%s stack=%s oled=0x%02X@%luHz fw=%s heap=%lu\r\n", devId, bleName, nxBleStack(),
-       nxDisplayAddr(), (unsigned long)nxDisplayClock(), NX_FW_VERSION, (unsigned long)esp_get_free_heap_size());
+  static const char *const panelNames[3] = { "none", "ssd1306", "st7789" };
+  outf("nixxa: id=%s name=%s stack=%s panel=%s oled=0x%02X@%luHz fw=%s heap=%lu\r\n", devId, bleName,
+       nxBleStack(), panelNames[nxDisplayKind()], nxDisplayAddr(), (unsigned long)nxDisplayClock(), NX_FW_VERSION, (unsigned long)esp_get_free_heap_size());
   // Unused stack (bytes on ESP-IDF FreeRTOS) of the two app tasks.
   static const char *const ancsNames[4] = { "-", "looking", "on", "absent" };
   if (am)
@@ -1158,7 +1252,8 @@ static void printState()
          am->client.n_failed, am->seen.n);
   else
     out("nixxa: ancs=no RAM\r\n");
-  outf("nixxa: clock=%u (%s)\r\n", S.clock, S.clock ? nx_clock_name(S.clock) : "face");
+  outf("nixxa: clock=%u (%s) color=%s %04X-%04X\r\n", S.clock, S.clock ? nx_clock_name(S.clock) : "face",
+       S.colorMode ? "custom" : "auto", S.colorTop, S.colorBottom);
   outf("nixxa: stack free loop=%u proto=%u\r\n", (unsigned)uxTaskGetStackHighWaterMark(NULL),
        protoHandle ? (unsigned)uxTaskGetStackHighWaterMark(protoHandle) : 0u);
 }
@@ -1243,6 +1338,7 @@ static LineReader lineUart;
 static void splash()
 {
   nxFbClear(fb);
+  nxDisplayTint(NX_RGB(255, 90, 170), NX_RGB(110, 100, 255));
   nxTextCentered(fb, 25, "nixxa", true);
   nxDisplayPush(fb);
   delay(800);
@@ -1282,9 +1378,11 @@ void setup()
   loadSlot(S.active); // missing/corrupt -> default face
   uint8_t clockStyle = 0;
   if (fsOk && nxClockLoad(&clockStyle)) S.clock = clockStyle;
+  S.colorTop = S.colorBottom = 0xFFFF;
+  if (fsOk) nxColorLoad(&S.colorMode, &S.colorTop, &S.colorBottom);
 
   // Panel.
-  nxDisplayBegin(NX_SDA, NX_SCL);
+  nxDisplayBegin(NX_SDA, NX_SCL, NX_TFT);
   db_face_decode(S.faceBlob, &face);
   panel(false);
   splash();
@@ -1317,7 +1415,8 @@ void setup()
 
   printBanner();
   if (!fsOk) out("nixxa: LittleFS mount failed, library unavailable\r\n");
-  if (!nxDisplayAddr()) out("nixxa: no SSD1306 at 0x3C/0x3D\r\n");
+  if (nxDisplayKind() == NX_PANEL_ST7789) out("nixxa: no SSD1306 at 0x3C/0x3D, driving ST7789 on SPI\r\n");
+  else if (!nxDisplayAddr()) out("nixxa: no SSD1306 at 0x3C/0x3D\r\n");
   if (!bleOk) out("nixxa: BLE init failed\r\n");
 }
 

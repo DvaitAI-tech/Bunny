@@ -41,6 +41,8 @@ enum nx_op {
   NX_OP_SET_DND = 0x23,
   NX_OP_LIST_SEEN_APPS = 0x24,
   NX_OP_SET_CLOCK = 0x25,      /* 1 byte: 0 = show the face, 1..NX_CLOCK_STYLES = that clock */
+  NX_OP_SET_COLOR = 0x26,      /* 5 bytes: mode u8 (0 auto, 1 custom), top u16, bottom u16 (RGB565) */
+  NX_OP_GET_COLOR = 0x27,      /* reply: panel u8, then the SET_COLOR fields */
   NX_OP_UNPAIR = 0x7F
 };
 

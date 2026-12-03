@@ -33,3 +33,7 @@ bool nxStateSave(uint8_t active, uint8_t dnd, const nx_notif_cfg_t *cfg);
 // /clock.bin: the idle clock style (0 = the face; see SET_CLOCK, op 0x25).
 bool nxClockLoad(uint8_t *style);
 bool nxClockSave(uint8_t style);
+
+// /color.bin: the SET_COLOR payload (op 0x26): mode, top, bottom.
+bool nxColorLoad(uint8_t *mode, uint16_t *top, uint16_t *bottom);
+bool nxColorSave(uint8_t mode, uint16_t top, uint16_t bottom);

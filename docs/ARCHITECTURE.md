@@ -346,10 +346,27 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
 | `esp32c3` | ESP32-C3 | `esp32:esp32:esp32c3:CDCOnBoot=cdc` | 8 / 9 | `esp32c3.bin` |
 | `esp32s3` | ESP32-S3 | `esp32:esp32:esp32s3:CDCOnBoot=cdc` | 8 / 9 | `esp32s3.bin` |
 
-- Display: SSD1306 128x64 over I2C only (no SPI, no RES pin). Probe 0x3C, then
+- Display: SSD1306 128x64 over I2C (no SPI SSD1306, no RES pin). Probe 0x3C, then
   0x3D, at 400 kHz. The firmware may raise the clock to 1 MHz when the panel
   ACKs at that speed. The init sequence and control bytes are the same as the
   AVR firmware's.
+- ST7789 TFT (classic `esp32` only): when no SSD1306 answers on I2C, the
+  firmware drives an ST7789 240x320 panel on hardware SPI (mode 0, 20 MHz,
+  write-only, no MISO): SCK 18, MOSI 23, CS 5, DC 2, RST 4. The panel cannot
+  be probed, so it is assumed present; with nothing wired the pins just
+  toggle. Same image for both panels. The panel runs in landscape (320x240,
+  MADCTL 0x60) and shows the same 128x64 framebuffer at 2x (256x128), centred
+  at (32, 56), on black. Lit pixels are coloured: each screen has a colour
+  pair (RGB565) blended from the top row to the bottom row. The face uses the
+  pair of the mood it is showing (one pair per mood, a table in the sketch)
+  unless the phone picked a pair with SET_COLOR (see "Idle screen colour"),
+  the QR screen stays plain white. The framebuffer itself stays 1 bpp, so
+  the colours never travel in a face or drawing blob.
+  Only rows that changed since the last push are sent; a colour change
+  repaints all rows. `DB_FLAG_ROTATE180` selects MADCTL 0xA0 and
+  `DB_FLAG_INVERT` switches the panel inversion (0x20 instead of the normal
+  0x21); `contrast` is ignored (no backlight pin). The `S` debug line reports
+  `panel=none|ssd1306|st7789`. `esp32c3` and `esp32s3` stay SSD1306 only.
 - Sketch: `firmware/nixxa_esp32/`. `build.sh` copies `engine/` into it, as it
   does for the AVR sketch. Libraries: the arduino-esp32 core and its bundled
   libraries (BLE, LittleFS, Preferences, Wire, mbedtls) plus a vendored copy
@@ -449,6 +466,16 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
 - Idle screen: the face, or the clock picked with SET_CLOCK (op 0x25). The
   clock is one of 20 styles drawn by `nx_clock.c` from the time set with
   SET_TIME (`--:--` until then). The style is persisted in `/clock.bin`.
+- Idle screen colour (ST7789 only): SET_COLOR (op 0x26) picks the colour of
+  the face and the clock. Mode 0 (the default) is automatic: the face uses
+  its mood's colour pair and the clock a fixed one. Mode 1 uses the given
+  pair, `top` on the first row blended to `bottom` on the last; equal values
+  give one flat colour. The choice is persisted in `/color.bin` and the
+  device is the source of truth: the phone reads it back with GET_COLOR
+  (op 0x27), whose `panel` byte tells it whether the screen has colour at
+  all. An SSD1306 accepts and stores SET_COLOR but shows no change.
+  Firmware older than these ops answers BAD_MSG. Cards, calls and the QR
+  keep their own colours. The `S` debug line reports `color=auto|custom`.
 - Notifications: see op 0x21. When a notification passes the filter, the
   logo replaces the idle screen for 1.5 s: the app's 32x32 logo centred, its
   name under it (a generic bell, doubled, when the phone sent no logo). Then a
@@ -535,6 +562,8 @@ write that arrives 300 ms after the previous one starts a new message).
 | 0x23 | SET_DND | on u8 | – |
 | 0x24 | LIST_SEEN_APPS | – | count u8, then per app idLen u8, appId, nameLen u8, name (iOS) |
 | 0x25 | SET_CLOCK | style u8 (0 = the face, 1..20 = that clock; else BAD_MSG) | – (persisted) |
+| 0x26 | SET_COLOR | mode u8 (0 = automatic, 1 = custom; else BAD_MSG), top u16, bottom u16 (RGB565) | – (persisted) |
+| 0x27 | GET_COLOR | – | panel u8 (0 none, 1 SSD1306, 2 ST7789), mode u8, top u16, bottom u16 |
 | 0x7F | UNPAIR | – | – (the device then disconnects) |
 
 PUT_SLOT checks the face CRC (BAD_MSG if it's wrong). LIST_SLOTS reports a

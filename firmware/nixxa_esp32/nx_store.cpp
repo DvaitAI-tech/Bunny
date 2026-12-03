@@ -210,3 +210,27 @@ bool nxClockSave(uint8_t style)
 {
   return writeAtomic("/clock.bin", &style, 1, NULL, 0);
 }
+
+// ---- colour -----------------------------------------------------------------
+bool nxColorLoad(uint8_t *mode, uint16_t *top, uint16_t *bottom)
+{
+  File f = LittleFS.open("/color.bin", FILE_READ);
+  if (!f) return false;
+  uint8_t b[5];
+  size_t n = f.read(b, sizeof(b));
+  f.close();
+  if (n != sizeof(b) || b[0] > 1) return false;
+  *mode = b[0];
+  *top = nx_get16(b + 1);
+  *bottom = nx_get16(b + 3);
+  return true;
+}
+
+bool nxColorSave(uint8_t mode, uint16_t top, uint16_t bottom)
+{
+  uint8_t b[5];
+  b[0] = mode;
+  nx_put16(b + 1, top);
+  nx_put16(b + 3, bottom);
+  return writeAtomic("/color.bin", b, sizeof(b), NULL, 0);
+}

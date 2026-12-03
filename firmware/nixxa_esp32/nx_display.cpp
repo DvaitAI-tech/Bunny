@@ -1,13 +1,16 @@
-// nixxa: SSD1306 over I2C and framebuffer drawing. See nx_display.h.
+// nixxa: SSD1306 over I2C, ST7789 over SPI, and framebuffer drawing. See
+// nx_display.h.
 #include "nx_display.h"
 
 #include <Arduino.h>
+#include <SPI.h>
 #include <Wire.h>
 #include <string.h>
 
 #include "nx_font5x7.h"
 #include "qrcodegen.h"
 
+static uint8_t panelKind;
 static uint8_t addr;
 static uint32_t clockHz;
 static size_t wireChunk = 32; // payload bytes per transfer after the control byte
@@ -29,21 +32,167 @@ static void command(uint8_t c)
   Wire.endTransmission();
 }
 
-uint8_t nxDisplayBegin(int sda, int scl)
+// ---------------------------------------------------------------------------
+// ST7789 240x320 over SPI (write-only). Landscape, 320x240; the 128x64
+// framebuffer is drawn at 2x (256x128) in the centre, lit pixels white.
+// ---------------------------------------------------------------------------
+static const uint32_t TFT_HZ = 20000000;
+static const uint16_t TFT_X0 = (320 - 256) / 2;
+static const uint16_t TFT_Y0 = (240 - 128) / 2;
+static NxTftPins tp;
+static bool tftAll;             // repaint every row on the next push
+static uint8_t tftShadow[1024]; // what the panel shows now
+static uint8_t tftLine[512];    // one output row: 256 px, RGB565 big-endian
+static uint16_t tintTop = 0xFFFF, tintBottom = 0xFFFF;
+static uint16_t tftRowColor[64]; // lit colour of each framebuffer row
+
+static void tftRowColors()
 {
+  for (int y = 0; y < 64; y++) {
+    int r = ((tintTop >> 11) * (63 - y) + (tintBottom >> 11) * y) / 63;
+    int g = (((tintTop >> 5) & 63) * (63 - y) + ((tintBottom >> 5) & 63) * y) / 63;
+    int b = ((tintTop & 31) * (63 - y) + (tintBottom & 31) * y) / 63;
+    tftRowColor[y] = (uint16_t)((r << 11) | (g << 5) | b);
+  }
+}
+
+static void tftCommand(uint8_t c, const uint8_t *data = nullptr, size_t n = 0)
+{
+  digitalWrite(tp.cs, LOW);
+  digitalWrite(tp.dc, LOW);
+  SPI.write(c);
+  if (n) {
+    digitalWrite(tp.dc, HIGH);
+    SPI.writeBytes(data, n);
+  }
+  digitalWrite(tp.cs, HIGH);
+}
+
+// Sets the window and leaves the panel selected, waiting for pixel data.
+static void tftWindow(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1)
+{
+  const uint8_t xs[4] = { (uint8_t)(x0 >> 8), (uint8_t)x0, (uint8_t)(x1 >> 8), (uint8_t)x1 };
+  const uint8_t ys[4] = { (uint8_t)(y0 >> 8), (uint8_t)y0, (uint8_t)(y1 >> 8), (uint8_t)y1 };
+  tftCommand(0x2A, xs, 4);
+  tftCommand(0x2B, ys, 4);
+  digitalWrite(tp.cs, LOW);
+  digitalWrite(tp.dc, LOW);
+  SPI.write(0x2C);
+  digitalWrite(tp.dc, HIGH);
+}
+
+static void tftBegin(const NxTftPins *pins)
+{
+  tp = *pins;
+  pinMode(tp.cs, OUTPUT);
+  pinMode(tp.dc, OUTPUT);
+  pinMode(tp.rst, OUTPUT);
+  digitalWrite(tp.cs, HIGH);
+  digitalWrite(tp.rst, HIGH);
+  delay(10);
+  digitalWrite(tp.rst, LOW);
+  delay(100);
+  digitalWrite(tp.rst, HIGH);
+  delay(150);
+  SPI.begin(tp.sck, -1, tp.mosi, -1);
+
+  SPI.beginTransaction(SPISettings(TFT_HZ, MSBFIRST, SPI_MODE0));
+  tftCommand(0x01); // software reset
+  delay(150);
+  tftCommand(0x11); // sleep out
+  delay(120);
+  const uint8_t rgb565 = 0x55, landscape = 0x60;
+  tftCommand(0x3A, &rgb565, 1);
+  tftCommand(0x36, &landscape, 1);
+  tftCommand(0x21); // inversion on: this is "normal" on these IPS panels
+  // Black everywhere before the panel is switched on.
+  memset(tftLine, 0, sizeof(tftLine));
+  tftWindow(0, 0, 319, 239);
+  for (int i = 0; i < 320 * 240 * 2 / (int)sizeof(tftLine); i++) SPI.writeBytes(tftLine, sizeof(tftLine));
+  digitalWrite(tp.cs, HIGH);
+  tftCommand(0x29); // display on
+  SPI.endTransaction();
+
+  memset(tftShadow, 0, sizeof(tftShadow));
+  tftRowColors();
+  tftAll = true;
+  panelKind = NX_PANEL_ST7789;
+  clockHz = TFT_HZ;
+}
+
+static bool tftRowDirty(const uint8_t *fb, int y)
+{
+  if (tftAll) return true;
+  const uint8_t *a = fb + (y >> 3) * 128, *b = tftShadow + (y >> 3) * 128;
+  uint8_t m = (uint8_t)(1u << (y & 7));
+  for (int x = 0; x < 128; x++)
+    if ((a[x] ^ b[x]) & m) return true;
+  return false;
+}
+
+// Only the rows that changed since the last push are sent.
+static void tftPush(const uint8_t *fb)
+{
+  SPI.beginTransaction(SPISettings(TFT_HZ, MSBFIRST, SPI_MODE0));
+  for (int y = 0; y < 64;) {
+    if (!tftRowDirty(fb, y)) {
+      y++;
+      continue;
+    }
+    int y1 = y;
+    while (y1 + 1 < 64 && tftRowDirty(fb, y1 + 1)) y1++;
+    tftWindow(TFT_X0, (uint16_t)(TFT_Y0 + 2 * y), (uint16_t)(TFT_X0 + 255), (uint16_t)(TFT_Y0 + 2 * y1 + 1));
+    for (int r = y; r <= y1; r++) {
+      const uint8_t *p = fb + (r >> 3) * 128;
+      uint8_t m = (uint8_t)(1u << (r & 7));
+      const uint8_t hi = (uint8_t)(tftRowColor[r] >> 8), lo = (uint8_t)tftRowColor[r];
+      for (int x = 0; x < 128; x++) {
+        uint8_t *q = tftLine + 4 * x;
+        bool lit = p[x] & m;
+        q[0] = q[2] = lit ? hi : 0;
+        q[1] = q[3] = lit ? lo : 0;
+      }
+      SPI.writeBytes(tftLine, sizeof(tftLine));
+      SPI.writeBytes(tftLine, sizeof(tftLine));
+    }
+    digitalWrite(tp.cs, HIGH);
+    y = y1 + 1;
+  }
+  SPI.endTransaction();
+  memcpy(tftShadow, fb, sizeof(tftShadow));
+  tftAll = false;
+}
+
+static void tftConfig(bool invert, bool rotate180)
+{
+  const uint8_t madctl = rotate180 ? 0xA0 : 0x60;
+  SPI.beginTransaction(SPISettings(TFT_HZ, MSBFIRST, SPI_MODE0));
+  tftCommand(0x36, &madctl, 1);
+  tftCommand(invert ? 0x20 : 0x21);
+  SPI.endTransaction();
+  tftAll = true; // the face area is centred, so a repaint covers the old image
+}
+
+// ---------------------------------------------------------------------------
+uint8_t nxDisplayBegin(int sda, int scl, const NxTftPins *tft)
+{
+  panelKind = NX_PANEL_NONE;
   // A whole page (control byte + 128 data bytes) in one transfer when the
   // driver accepts a larger buffer; otherwise split it.
   if (Wire.setBufferSize(256) >= 129) wireChunk = 128;
-  if (!Wire.begin(sda, scl, 400000)) return 0;
-  Wire.setTimeOut(20); // ms: a missing or stuck panel can't hang the loop
-  static const uint8_t addrs[2] = { 0x3C, 0x3D };
   addr = 0;
-  for (uint8_t i = 0; i < 2 && !addr; i++)
-    if (probe(addrs[i])) addr = addrs[i];
+  if (Wire.begin(sda, scl, 400000)) {
+    Wire.setTimeOut(20); // ms: a missing or stuck panel can't hang the loop
+    static const uint8_t addrs[2] = { 0x3C, 0x3D };
+    for (uint8_t i = 0; i < 2 && !addr; i++)
+      if (probe(addrs[i])) addr = addrs[i];
+    if (!addr) Wire.end();
+  }
   if (!addr) {
-    Wire.end();
+    if (tft) tftBegin(tft);
     return 0;
   }
+  panelKind = NX_PANEL_SSD1306;
   clockHz = 400000;
   // Many modules run fine at 1 MHz; keep it only if the panel still ACKs.
   if (Wire.setClock(1000000) && probe(addr)) clockHz = 1000000;
@@ -56,11 +205,16 @@ uint8_t nxDisplayBegin(int sda, int scl)
   return addr;
 }
 
+uint8_t nxDisplayKind() { return panelKind; }
 uint8_t nxDisplayAddr() { return addr; }
 uint32_t nxDisplayClock() { return clockHz; }
 
 void nxDisplayConfig(uint8_t contrast, bool invert, bool rotate180)
 {
+  if (panelKind == NX_PANEL_ST7789) {
+    tftConfig(invert, rotate180);
+    return;
+  }
   if (!addr) return;
   command(0x81);
   command(contrast);
@@ -69,8 +223,21 @@ void nxDisplayConfig(uint8_t contrast, bool invert, bool rotate180)
   command(invert ? 0xA7 : 0xA6);
 }
 
+void nxDisplayTint(uint16_t top, uint16_t bottom)
+{
+  if (top == tintTop && bottom == tintBottom) return;
+  tintTop = top;
+  tintBottom = bottom;
+  tftRowColors();
+  tftAll = true;
+}
+
 void nxDisplayPush(const uint8_t *fb)
 {
+  if (panelKind == NX_PANEL_ST7789) {
+    tftPush(fb);
+    return;
+  }
   if (!addr) return;
   for (uint8_t page = 0; page < 8; page++) {
     Wire.beginTransmission(addr);
