@@ -10,9 +10,11 @@
 
 enum { NX_PANEL_NONE = 0, NX_PANEL_SSD1306 = 1, NX_PANEL_ST7789 = 2 };
 
-// ST7789 wiring (write-only: no MISO). Hardware SPI on sck/mosi.
+// ST7789 wiring. Hardware SPI on sck/mosi. The panel itself is write-only;
+// miso is the touch controller's data out on the same bus (nx_touch.h), -1
+// when there is none.
 struct NxTftPins {
-  int8_t sck, mosi, cs, dc, rst;
+  int8_t sck, mosi, cs, dc, rst, miso;
 };
 
 // Probe 0x3C then 0x3D at 400 kHz, try 1 MHz, send the AVR init sequence.

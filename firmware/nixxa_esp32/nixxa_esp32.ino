@@ -30,6 +30,7 @@
 #include "nx_core.h"
 #include "nx_display.h"
 #include "nx_store.h"
+#include "nx_touch.h"
 #include "nx_version.h"
 
 #if CONFIG_IDF_TARGET_ESP32
@@ -37,9 +38,14 @@
 #define NX_CHIP 0
 #define NX_SDA 21
 #define NX_SCL 22
-// ST7789 TFT, used when no SSD1306 answers on I2C: SCK, MOSI, CS, DC, RST.
-static const NxTftPins NX_TFT_PINS = { 18, 23, 5, 2, 4 };
+// ST7789 TFT, used when no SSD1306 answers on I2C: SCK, MOSI, CS, DC, RST,
+// MISO (the touch controller's data out).
+static const NxTftPins NX_TFT_PINS = { 18, 23, 5, 2, 4, 19 };
 #define NX_TFT (&NX_TFT_PINS)
+// XPT2046 touch on the TFT module: CS, IRQ. These are the I2C pins, which are
+// free once the SSD1306 probe has failed.
+static const NxTouchPins NX_TOUCH_PINS = { 21, 22 };
+#define NX_TOUCH (&NX_TOUCH_PINS)
 #elif CONFIG_IDF_TARGET_ESP32C3
 #define NX_BOARD "esp32c3"
 #define NX_CHIP 1
@@ -55,6 +61,7 @@ static const NxTftPins NX_TFT_PINS = { 18, 23, 5, 2, 4 };
 #endif
 #ifndef NX_TFT
 #define NX_TFT nullptr // SSD1306 only on this chip
+#define NX_TOUCH nullptr
 #endif
 
 // Second serial port: the USB CDC on C3/S3 is `Serial` with CDCOnBoot, UART0
@@ -69,6 +76,7 @@ static const uint32_t FRAME_MS = 33;           // ~30 fps
 static const uint32_t LOGO_MS = 1500;          // the app logo before its card
 static const uint32_t CALL_MAX_MS = 45000;     // a call rings at most this long
 static const uint32_t QR_SHOW_MS = 30000;      // serial 'Q'
+static const uint32_t PET_MS = 2500;           // the face's reaction to a tap
 static const uint32_t AUTH_AFTER_ENC_MS = 10000;
 static const uint32_t AUTH_AFTER_CONN_MS = 30000; // pairing dialog on the phone
 static const uint8_t CARD_QUEUE = 4;
@@ -918,6 +926,10 @@ static uint32_t curStart;
 static Call call;
 static uint8_t cfgContrast = 0xFF;
 static int8_t cfgInvert = -1, cfgRotate = -1;
+// A tap on the idle screen: the face reacts for PET_MS (it also covers the clock).
+static db_engine_t petEngine;
+static bool petActive;
+static uint32_t petStart;
 
 static uint8_t artRead(uint16_t off) { return artPtr[off]; }
 
@@ -1159,19 +1171,27 @@ static void renderFrame(uint32_t now)
   if (faceChanged) {
     engineFor(&engine, &face, -1);
     artLoad();
+    petActive = false;
   }
+  if (petActive && (uint32_t)(now - petStart) >= PET_MS) petActive = false;
 
   Screen scr;
   if (call.active) scr = SCR_CALL;
   else if (curActive) scr = (uint32_t)(now - curStart) < LOGO_MS ? SCR_LOGO : SCR_CARD;
   else if (qr) scr = SCR_QR;
+  else if (petActive) scr = SCR_FACE;
   else if (clockStyle) scr = SCR_CLOCK;
   else scr = SCR_FACE;
+  if (scr != SCR_FACE) petActive = false; // a card, call or QR ends the reaction
 
-  if (scr != SCR_FACE) artIdx = 0xFFFF; // fb gets overwritten: replace mode restarts at frame 0
+  if (scr != SCR_FACE || petActive) artIdx = 0xFFFF; // fb gets overwritten: replace mode restarts at frame 0
   panel(scr == SCR_FACE);
   switch (scr) {
     case SCR_FACE:
+      if (petActive) { // the reaction face alone, without the drawing
+        db_engine_render(&petEngine, now, fb);
+        break;
+      }
       if (artMode != DB_ART_REPLACE) db_engine_render(&engine, now, fb);
       if (artMode != DB_ART_OFF) artCompose(now);
       break;
@@ -1190,7 +1210,8 @@ static void renderFrame(uint32_t now)
       } else if (scr == SCR_CLOCK) {
         nxDisplayTint(NX_RGB(0, 255, 255), NX_RGB(255, 0, 255));
       } else {
-        uint8_t m = engine.face.mood < DB_MOOD_COUNT ? engine.face.mood : 0;
+        uint8_t m = petActive ? petEngine.face.mood : engine.face.mood;
+        if (m >= DB_MOOD_COUNT) m = 0;
         nxDisplayTint(MOOD_TINT[m][0], MOOD_TINT[m][1]);
       }
       break;
@@ -1204,7 +1225,32 @@ static void renderFrame(uint32_t now)
 }
 
 // ---------------------------------------------------------------------------
-// Serial commands: ? N C D Q U S
+// Tap (the touch panel, or serial 'T'). Loop task only. A tap dismisses the
+// call, else the notification on screen, else the face reacts.
+// ---------------------------------------------------------------------------
+static const char *tap(uint32_t now)
+{
+  const char *what = NULL;
+  LOCK();
+  if (S.call.active) {
+    S.call.active = false;
+    what = "call dismissed";
+  } else if (S.shownActive) {
+    S.dismissShown = true;
+    what = "card dismissed";
+  }
+  UNLOCK();
+  if (what) return what;
+  if (lastScreen != SCR_FACE && lastScreen != SCR_CLOCK) return "ignored";
+  // Love, or happy when the face is already in love.
+  engineFor(&petEngine, &face, engine.face.mood == DB_MOOD_LOVE ? DB_MOOD_HAPPY : DB_MOOD_LOVE);
+  petActive = true;
+  petStart = now;
+  return "pet";
+}
+
+// ---------------------------------------------------------------------------
+// Serial commands: ? N C D K Q T U S
 // ---------------------------------------------------------------------------
 static uint32_t fakeId = 0x4E000000u;
 
@@ -1252,8 +1298,8 @@ static void printState()
          am->client.n_failed, am->seen.n);
   else
     out("nixxa: ancs=no RAM\r\n");
-  outf("nixxa: clock=%u (%s) color=%s %04X-%04X\r\n", S.clock, S.clock ? nx_clock_name(S.clock) : "face",
-       S.colorMode ? "custom" : "auto", S.colorTop, S.colorBottom);
+  outf("nixxa: clock=%u (%s) color=%s %04X-%04X touch=%s\r\n", S.clock, S.clock ? nx_clock_name(S.clock) : "face",
+       S.colorMode ? "custom" : "auto", S.colorTop, S.colorBottom, nxTouchEnabled() ? "on" : "off");
   outf("nixxa: stack free loop=%u proto=%u\r\n", (unsigned)uxTaskGetStackHighWaterMark(NULL),
        protoHandle ? (unsigned)uxTaskGetStackHighWaterMark(protoHandle) : 0u);
 }
@@ -1297,12 +1343,14 @@ static void command(char *line)
       nxClockSave((uint8_t)v);
       outf("nixxa: clock %ld %s\r\n", v, v ? nx_clock_name((uint8_t)v) : "face");
     }
+  } else if (c == 'T' && n == 1) { // bench: a tap without the touch panel
+    outf("nixxa: tap (%s)\r\n", tap(millis()));
   } else if (c == 'U' && n == 1) {
     post(EV_UNPAIR);
   } else if (c == 'S' && n == 1) {
     printState();
   } else {
-    out("nixxa: commands: ?  N <app>|<title>|<body>  C <caller>  D  K <0-20>  Q  U  S\r\n");
+    out("nixxa: commands: ?  N <app>|<title>|<body>  C <caller>  D  K <0-20>  Q  T  U  S\r\n");
   }
 }
 
@@ -1383,6 +1431,7 @@ void setup()
 
   // Panel.
   nxDisplayBegin(NX_SDA, NX_SCL, NX_TFT);
+  if (nxDisplayKind() == NX_PANEL_ST7789 && NX_TOUCH) nxTouchBegin(NX_TOUCH);
   db_face_decode(S.faceBlob, &face);
   panel(false);
   splash();
@@ -1434,6 +1483,8 @@ void loop()
   }
 #endif
   uint32_t now = millis();
+  uint16_t tx, ty;
+  if (nxTouchTap(now, &tx, &ty)) outf("nixxa: touch x=%u y=%u (%s)\r\n", tx, ty, tap(now));
   if ((uint32_t)(now - lastFrame) >= FRAME_MS) {
     lastFrame += FRAME_MS;
     if ((uint32_t)(now - lastFrame) >= FRAME_MS) lastFrame = now; // fell behind: resync

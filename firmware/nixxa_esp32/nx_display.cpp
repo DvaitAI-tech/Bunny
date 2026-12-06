@@ -94,7 +94,7 @@ static void tftBegin(const NxTftPins *pins)
   delay(100);
   digitalWrite(tp.rst, HIGH);
   delay(150);
-  SPI.begin(tp.sck, -1, tp.mosi, -1);
+  SPI.begin(tp.sck, tp.miso, tp.mosi, -1);
 
   SPI.beginTransaction(SPISettings(TFT_HZ, MSBFIRST, SPI_MODE0));
   tftCommand(0x01); // software reset

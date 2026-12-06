@@ -352,7 +352,7 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
   AVR firmware's.
 - ST7789 TFT (classic `esp32` only): when no SSD1306 answers on I2C, the
   firmware drives an ST7789 240x320 panel on hardware SPI (mode 0, 20 MHz,
-  write-only, no MISO): SCK 18, MOSI 23, CS 5, DC 2, RST 4. The panel cannot
+  the panel is write-only): SCK 18, MOSI 23, CS 5, DC 2, RST 4. The panel cannot
   be probed, so it is assumed present; with nothing wired the pins just
   toggle. Same image for both panels. The panel runs in landscape (320x240,
   MADCTL 0x60) and shows the same 128x64 framebuffer at 2x (256x128), centred
@@ -367,6 +367,16 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
   `DB_FLAG_INVERT` switches the panel inversion (0x20 instead of the normal
   0x21); `contrast` is ignored (no backlight pin). The `S` debug line reports
   `panel=none|ssd1306|st7789`. `esp32c3` and `esp32s3` stay SSD1306 only.
+- Touch (classic `esp32`, ST7789 only): the XPT2046 resistive touch
+  controller on the TFT module. It shares the panel's SPI bus (T_CLK = SCK 18,
+  T_DIN = MOSI 23) at 1 MHz and adds T_DO = MISO 19, T_CS 21 and T_IRQ 22.
+  21 and 22 are the I2C pins: touch is started only after the SSD1306 probe
+  has failed and I2C is released, so an SSD1306 board never has touch. The
+  controller cannot be probed either; with nothing wired the pulled-up IRQ
+  line never reports a touch. A tap is the pen held down for 20 ms; the next
+  one needs the pen up for 50 ms first. Position is read (raw 12-bit ADC
+  values, uncalibrated) but only logged: a tap means the same anywhere on the
+  screen. See "Tap" under firmware behaviour for what it does.
 - Sketch: `firmware/nixxa_esp32/`. `build.sh` copies `engine/` into it, as it
   does for the AVR sketch. Libraries: the arduino-esp32 core and its bundled
   libraries (BLE, LittleFS, Preferences, Wire, mbedtls) plus a vendored copy
@@ -442,8 +452,10 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
   `N <app>|<title>|<body>` fakes a message notification,
   `C <caller>` fakes an incoming call, `D` dismisses the call, `Q` shows the
   QR screen for 30 s, `K <0-20>` picks the idle screen (0 = the face, 1..20 =
-  that clock, same as op 0x25), `U` unpairs (same as op 0x7F), `S` prints the
-  state (paired, active slot, used slots, BLE connected, clock).
+  that clock, same as op 0x25), `T` acts as a tap on the screen (works with
+  no touch panel), `U` unpairs (same as op 0x7F), `S` prints the
+  state (paired, active slot, used slots, BLE connected, clock, `touch=on|off`).
+  Each real tap prints `nixxa: touch x=<raw> y=<raw> (<what it did>)`.
 - First boot: generate the 16-byte secret `K` with the hardware RNG
   (`esp_fill_random` with the radio on) and store it in NVS namespace `nixxa`,
   key `k`. Device ID = the last 3 bytes of the BT MAC, as 6 uppercase hex
@@ -476,6 +488,14 @@ The ESP32 images contain **no** face/drawing blob slots and are never patched.
   all. An SSD1306 accepts and stores SET_COLOR but shows no change.
   Firmware older than these ops answers BAD_MSG. Cards, calls and the QR
   keep their own colours. The `S` debug line reports `color=auto|custom`.
+- Tap (touch panel, or serial `T`): handled on the device only, nothing is
+  sent to the phone. In this order: a ringing call screen is dismissed (the
+  phone keeps ringing); else the logo or card on screen is dismissed and the
+  next queued card follows; else on the idle screen the face reacts for
+  2.5 s: mood love (happy if the face is already love), without cycle,
+  overlay or drawing, in that mood's colours unless SET_COLOR picked a pair.
+  With a clock as the idle screen the reaction face covers the clock for
+  those 2.5 s. A tap on the QR screen does nothing.
 - Notifications: see op 0x21. When a notification passes the filter, the
   logo replaces the idle screen for 1.5 s: the app's 32x32 logo centred, its
   name under it (a generic bell, doubled, when the phone sent no logo). Then a
